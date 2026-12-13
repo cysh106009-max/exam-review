@@ -92,6 +92,10 @@ main.app{padding-bottom:calc(84px + env(safe-area-inset-bottom,0px))}
 <div class="panel stack">
   <div id="status" class="status">尚無題庫。請到「匯入題庫」頁匯入 JSON，或自行新增題目。</div>
   <div>
+    <div class="label">練習題庫</div>
+    <select id="homeBank" class="field"></select>
+  </div>
+  <div>
     <p class="hint">只會從符合所選單元與難度的題目中抽題。</p>
   </div>
   <div class="row">
@@ -124,9 +128,23 @@ main.app{padding-bottom:calc(84px + env(safe-area-inset-bottom,0px))}
   <p>匯入或匯出題庫，也可以自行新增、編輯題目。</p>
 </header>
 <div class="panel stack">
+  <div>
+    <h2 class="title">題庫管理</h2>
+    <p class="hint">可以同時保存多個題庫。先選擇要使用的題庫，匯入、新增題目與錯題本都是針對目前選取的題庫。</p>
+  </div>
+  <div>
+    <div class="label">目前題庫</div>
+    <select id="bankSelect" class="field"></select>
+  </div>
+  <div class="row2">
+    <input id="newBankName" class="field" placeholder="新題庫名稱">
+    <button id="addBank" class="btn">新增題庫</button>
+  </div>
+  <button id="delBank" class="btn danger">刪除目前題庫</button>
+  <div class="divider"></div>
   <div class="row">
     <div>
-      <div class="label">段考名稱</div>
+      <div class="label">題庫名稱（可修改）</div>
       <input id="examName" class="field" placeholder="例如：高一上第二次段考">
     </div>
   </div>
@@ -249,18 +267,41 @@ main.app{padding-bottom:calc(84px + env(safe-area-inset-bottom,0px))}
 
 
 <script>
-const KEY='exam-math-bank-manager-v2';
+const KEY='exam-math-bank-manager-v2',BKEY='exam-math-banks-v3';
 let data={examName:'',units:[],questions:[]},editId=null,practiceLevel='basic',practiceCount=8,deck=[],at=0,score=0,locked=false;
 const $=id=>document.getElementById(id);
 const WKEY='exam-math-wrong-v1';
 let wrong={},roundWrong=[];
 try{wrong=JSON.parse(localStorage.getItem(WKEY)||'{}')||{}}catch(e){wrong={}}
-function wk(q){return q.unit+'||'+q.question}
+function wk(q){return data.id+'::'+q.unit+'||'+q.question}
+let banks=[],curId=null;
+function mkBank(o){return Object.assign({id:'b-'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),examName:'',units:[],questions:[]},o||{})}
+function cur(){return banks.find(b=>b.id===curId)||banks[0]}
+function bankName(b){return b.examName||'未命名題庫'}
+function cleanBank(b){return{id:String(b.id||mkBank().id),examName:String(b.examName||''),units:Array.isArray(b.units)?b.units:[],questions:Array.isArray(b.questions)?b.questions:[]}}
+function loadStore(){
+  try{
+    const raw=localStorage.getItem(BKEY);
+    if(raw){const d=JSON.parse(raw);
+      if(Array.isArray(d.banks)&&d.banks.length){banks=d.banks.map(cleanBank);curId=banks.some(b=>b.id===d.current)?d.current:banks[0].id;return}}
+  }catch(e){}
+  try{
+    const old=localStorage.getItem(KEY);
+    if(old){
+      const b=cleanBank(Object.assign(JSON.parse(old),{id:'b-main'}));banks=[b];curId=b.id;
+      const nw={};Object.keys(wrong).forEach(k=>{nw[/^b-[^:]*::/.test(k)?k:'b-main::'+k]=wrong[k]});wrong=nw;
+      try{localStorage.setItem(WKEY,JSON.stringify(wrong))}catch(e){}
+      return;
+    }
+  }catch(e){}
+  banks=[mkBank()];curId=banks[0].id;
+}
+
 function wrongQs(){return data.questions.filter(q=>wrong[wk(q)])}
 function saveWrong(){try{localStorage.setItem(WKEY,JSON.stringify(wrong))}catch(e){}renderWrong()}
 function renderWrong(){
   const qs=wrongQs();
-  $('wrongSummary').textContent=qs.length?`${qs.length} 題待訂正`:'目前沒有錯題。';
+  $('wrongSummary').textContent=`題庫「${bankName(data)}」：`+(qs.length?`${qs.length} 題待訂正`:'目前沒有錯題。');
   $('tabWrong').textContent=qs.length?`錯題訂正（${qs.length}）`:'錯題訂正';
   $('startWrong').disabled=!qs.length;$('clearWrong').disabled=!qs.length;
   const box=$('wrongList');box.innerHTML='';
@@ -284,7 +325,7 @@ function setStatus(t,err=false){
 }
 function persist(){
   data.examName=$('examName').value.trim();
-  try{localStorage.setItem(KEY,JSON.stringify(data))}
+  try{localStorage.setItem(BKEY,JSON.stringify({banks,current:curId}))}
   catch(e){setStatus('題庫已更新，但瀏覽器儲存空間不足，請匯出 JSON 備份。',true)}
   renderAll();
 }
@@ -319,9 +360,48 @@ function validate(raw){
   });
   return{examName:name,units:[...new Set([...units,...out.map(q=>q.unit)])],questions:out};
 }
+function renderBanks(){
+  for(const id of ['bankSelect','homeBank']){
+    const s=$(id);
+    s.innerHTML=banks.map(b=>`<option value="${esc(b.id)}">${esc(bankName(b))}（${b.questions.length} 題）</option>`).join('');
+    s.value=curId;
+  }
+}
+function setBank(id){
+  if(!banks.some(b=>b.id===id))return;
+  curId=id;data=cur();$('examName').value=data.examName;persist();resetForm();
+}
+async function addImported(imp){
+  const same=banks.find(b=>b.examName===imp.examName);
+  if(same){
+    if(!(await ask(`已有同名題庫「${imp.examName}」（${same.questions.length} 題），匯入會取代它。確定繼續？`)))return false;
+    same.units=imp.units;same.questions=imp.questions;curId=same.id;data=same;
+  }else{const b=mkBank(imp);banks.push(b);curId=b.id;data=b}
+  $('examName').value=data.examName;persist();resetForm();return true;
+}
+$('bankSelect').onchange=e=>setBank(e.target.value);
+$('homeBank').onchange=e=>setBank(e.target.value);
+$('addBank').onclick=()=>{
+  const n=$('newBankName').value.trim();
+  if(!n){setStatus('請輸入新題庫名稱。',true);return}
+  const b=mkBank({examName:n});banks.push(b);curId=b.id;data=b;
+  $('newBankName').value='';$('examName').value=n;persist();resetForm();
+  setStatus(`已新增題庫「${n}」，可以匯入或新增題目。`);
+};
+$('delBank').onclick=async()=>{
+  const b=cur();
+  if(!(await ask(`確定刪除題庫「${bankName(b)}」（${b.questions.length} 題）？這個題庫的錯題記錄也會一併刪除，無法復原。`)))return;
+  banks=banks.filter(x=>x.id!==b.id);
+  Object.keys(wrong).forEach(k=>{if(k.startsWith(b.id+'::'))delete wrong[k]});
+  if(!banks.length)banks=[mkBank()];
+  curId=banks[0].id;data=cur();$('examName').value=data.examName;
+  try{localStorage.setItem(WKEY,JSON.stringify(wrong))}catch(e){}
+  persist();resetForm();setStatus('題庫已刪除。');
+};
 function renderAll(){
+  renderBanks();
   renderWrong();
-  if(data.examName)$('examName').value=data.examName;
+  $('examName').value=data.examName||'';
   const names=[...new Set([...data.units,...data.questions.map(q=>q.unit)])];
   data.units=names;
   $('unitChips').innerHTML=names.map(n=>`<span class="chip">${esc(n)}</span>`).join('')||'<span class="tiny">尚未新增單元</span>';
@@ -419,10 +499,7 @@ $('file').onchange=async e=>{
   let f=e.target.files?.[0];if(!f)return;
   try{
     let imported=validate(JSON.parse(await f.text()));
-    if(data.questions.length&&!(await ask(`匯入「${imported.examName}」將取代目前題庫「${data.examName||'未命名'}」，共 ${data.questions.length} 題。確定繼續？`))){
-      e.target.value='';return;
-    }
-    data=imported;$('examName').value=data.examName;persist();resetForm();
+    if(!(await addImported(imported))){e.target.value='';return}
     setStatus(`成功匯入「${data.examName}」：${data.questions.length} 題。`);
   }catch(err){setStatus(err.message||'JSON 匯入失敗。',true)}
   e.target.value='';
@@ -437,14 +514,8 @@ function showPage(p){
 }
 document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>showPage(b.dataset.p));
 $('examName').onchange=()=>{data.examName=$('examName').value.trim();persist();setStatus('段考名稱已儲存。')};
-try{
-  let saved=localStorage.getItem(KEY);
-  if(saved){
-    let d=JSON.parse(saved);
-    data={examName:String(d.examName||''),units:Array.isArray(d.units)?d.units:[],questions:Array.isArray(d.questions)?d.questions:[]};
-    renderAll();if(data.examName)setStatus(`已載入「${data.examName}」題庫，共 ${data.questions.length} 題。`);
-  }
-}catch(e){localStorage.removeItem(KEY)}
+loadStore();data=cur();
+renderAll();if(data.examName)setStatus(`已載入題庫「${data.examName}」，共 ${data.questions.length} 題。`);
 renderOptions();renderAll();
 
 document.querySelectorAll('#practiceLevels .btn').forEach(b=>b.onclick=()=>{
